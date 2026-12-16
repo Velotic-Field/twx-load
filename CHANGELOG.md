@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.18.0] - 2026-12-16
+
+- New `--env-file FILE`: read FILE instead of `.env`, for `TWX_URL`, `TWX_APPKEY`, `USE_KEY` app keys and placeholder
+  values, so one file (for example a Docker Compose `compose.env.local`) can serve both. The file must exist. Without
+  the option nothing changes.
+
 ## [0.17.0] - 2026-12-15
 
 - **Breaking**: ThingWorx calls check the server certificate. For a self-signed development server, trust its CA

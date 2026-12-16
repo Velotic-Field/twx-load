@@ -78,6 +78,17 @@ Put a comment on its own line: text after a value, `# …` included, becomes par
 
 Never commit `.env`. `samples/.env.example` is a template.
 
+**Another file instead of `.env`.** `--env-file FILE` reads FILE in place of `.env`, for everything `.env` supplies:
+`TWX_URL`, `TWX_APPKEY`, the app keys named by `USE_KEY` and the placeholder values (section 7). A path is relative to
+the current folder, and the file must exist. Use it when one file serves several tools, for example a Docker Compose
+env file:
+
+```bash
+uv run load.py -c plan.yaml --env-file compose.env.local --apply
+```
+
+`.env` is then not read at all. The process environment still wins over the file, as it does over `.env`.
+
 ## 4 Run it
 
 ```bash
@@ -93,6 +104,7 @@ uv run load.py -c plan.yaml --apply -l run.log    # also append the output to ru
 | `--apply` | run the steps; without it, only the plan is printed |
 | `--resume N` | start at step N (the number shown as `[N/M]`); earlier steps are skipped |
 | `-l`, `--log-file FILE` | also append the same timestamped lines to FILE (parent folders are created) |
+| `--env-file FILE` | read FILE instead of `.env` (section 3); it must exist |
 | `--from-env FILE` | an extra env file for `{{{env:NAME}}}` placeholders (section 7); repeat it, later files win |
 | `--continue-on-406` | when ThingWorx refuses an extension (HTTP 406), go on and list it at the end (section 8) |
 | `--insecure` | do not check the ThingWorx server certificate (section 2); self-signed development servers only |
@@ -110,10 +122,10 @@ below 1.0, the major version after. When a run must be repeatable, for example a
 instead of `latest`:
 
 ```bash
-uv run https://github.com/Velotic-Field/twx-load/releases/download/v0.17.0/load.py -c plan.yaml --apply
+uv run https://github.com/Velotic-Field/twx-load/releases/download/v0.18.0/load.py -c plan.yaml --apply
 ```
 
-Relative paths in the control file still resolve from your current folder, and `.env` is still read from there.
+Relative paths in the control file still resolve from your current folder, and `.env` (or `--env-file`) is still read from there.
 
 **A URL run needs the network every time**: uv downloads the script again on each run. To work offline, download a
 release's `load.py` once, check it against the SHA-256 shown on the release page, run it once while online so uv
@@ -278,7 +290,7 @@ The request carries no app key. Connection failures are retried until the timeou
 
 **Placeholders.** `{{{env:NAME}}}` (three braces, an uppercase name) in a `rest_call` `payload_file` or in an
 `import_file` XML is replaced at `--apply` time. Values come from the `--from-env` files (later files win), then
-`.env`, then the process environment. Other `{{...}}` text is left as it is. `TWX_URL` and `TWX_APPKEY` are not
+`.env` (or the `--env-file` file), then the process environment. Other `{{...}}` text is left as it is. `TWX_URL` and `TWX_APPKEY` are not
 changed by `--from-env`.
 
 **Remote files.** `files`, `payload_file`, `files_zipped` and the `upload_file_tree` `source` accept an

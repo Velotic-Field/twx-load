@@ -192,6 +192,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        self.server.posted.append((self.path, self.headers.get("appKey"), self.rfile.read(length).decode()))
+        body = b"{}"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def log_message(self, *args):
         pass
 
@@ -199,6 +209,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 def _start_server():
     server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
     server.seen = []
+    server.posted = []
     server.target = ""
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
@@ -233,6 +244,57 @@ class CredentialProtectionTest(unittest.TestCase):
     def test_default_ports_count_as_the_same_origin(self):
         self.assertEqual(load.url_origin("https://Twx.example.com/a"), load.url_origin("https://twx.example.com:443/b"))
         self.assertNotEqual(load.url_origin("http://twx.example.com/a"), load.url_origin("https://twx.example.com/a"))
+
+
+class EnvFileTest(unittest.TestCase):
+    """--env-file replaces .env for the connection, app keys and placeholders."""
+
+    def test_a_named_env_file_must_exist(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit):
+                load.resolve_env_file(Path(tmp), "compose.env.local")
+        self.assertIn("Env file not found", err.getvalue())
+
+    def test_without_the_option_dotenv_is_used_even_when_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(Path(tmp) / ".env", load.resolve_env_file(Path(tmp), None))
+
+    def test_placeholders_come_from_the_env_file_instead_of_dotenv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env").write_text("LLM_MODEL=from-dotenv\nONLY_DOTENV=x\n", encoding="utf-8")
+            (root / "compose.env.local").write_text("LLM_MODEL=from-env-file\n", encoding="utf-8")
+            with mock.patch.dict(load.os.environ, {}, clear=True):
+                table = load.build_placeholder_map(root, None, root / "compose.env.local")
+            self.assertEqual("from-env-file", table["LLM_MODEL"])
+            self.assertNotIn("ONLY_DOTENV", table)
+
+    def test_apply_connects_with_the_env_file_values(self):
+        server = _start_server()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "plan.yaml").write_text(
+                "import_order:\n- action: rest_call\n  service: /Thingworx/Things/T/Services/S\n"
+                "  payload_file: body.json\n", encoding="utf-8")
+            (root / "body.json").write_text('{"model": "{{{env:LLM_MODEL}}}"}', encoding="utf-8")
+            (root / ".env").write_text("TWX_URL=http://127.0.0.1:9/Thingworx\nTWX_APPKEY=wrong\n", encoding="utf-8")
+            (root / "compose.env.local").write_text(
+                f"TWX_URL=http://127.0.0.1:{server.server_port}/Thingworx\nTWX_APPKEY=right\nLLM_MODEL=m1\n",
+                encoding="utf-8")
+            argv = ["load.py", "-c", "plan.yaml", "--env-file", "compose.env.local", "--apply"]
+            with chdir(root), mock.patch.dict(load.os.environ, {}, clear=True), mock.patch.object(load.sys, "argv", argv), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                try:
+                    load.main()
+                except SystemExit as stop:
+                    self.assertIn(stop.code, (0, None))
+        self.assertEqual(1, len(server.posted))
+        path, key, body = server.posted[0]
+        self.assertEqual("/Thingworx/Things/T/Services/S", path)
+        self.assertEqual("right", key)
+        self.assertEqual({"model": "m1"}, json.loads(body))
 
 
 class TlsVerificationTest(unittest.TestCase):

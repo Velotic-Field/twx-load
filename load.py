@@ -16,6 +16,8 @@ Usage:
     uv run load.py --config-file custom.yaml --apply     # use custom control file
     uv run load.py -c ./import-control.yaml -l ./load.log
                                                          # also append the same output to a log file
+    uv run load.py -c ./import-control.yaml --env-file compose.env.local
+                                                         # read this file instead of .env
 
 Behind Zscaler or another TLS-inspecting proxy (see how-to-use.md section 2):
     uv run --system-certs load.py
@@ -73,10 +75,14 @@ replaced at apply time. NAME is an uppercase environment variable. Other
 Values come from --from-env files (later flags win), then .env, then the
 process environment. That lookup does not change TWX_URL or TWX_APPKEY.
 
+--env-file FILE reads FILE instead of .env, for everything .env supplies:
+TWX_URL, TWX_APPKEY, USE_KEY app keys and placeholder values. The file must
+exist. Without the option, .env in the current directory is read if present.
+
 Each step may set USE_KEY to the name of an environment variable that holds
 the app key. When USE_KEY is omitted, the step uses TWX_APPKEY. The value is
-read from the process environment, or from .env when that variable is unset.
---from-env does not supply it.
+read from the process environment, or from .env (or --env-file) when that
+variable is unset. --from-env does not supply it.
 
 ThingWorx calls check the server certificate. --insecure turns the check off
 for a self-signed development server and prints a warning. A ThingWorx request
@@ -469,14 +475,29 @@ def read_env_file(path: Path, *, required: bool) -> dict[str, str]:
     return read_env_assignments(path)
 
 
-def build_placeholder_map(launch_dir: Path, from_env: list[str] | None) -> dict[str, str]:
-    """Placeholder values: --from-env, then .env, then the process environment.
+def resolve_env_file(launch_dir: Path, env_file: str | None) -> Path:
+    """The file read in place of .env: --env-file (must exist), else ./.env."""
+    if env_file is None:
+        return launch_dir / ".env"
+    path = Path(env_file)
+    if not path.is_absolute():
+        path = launch_dir / path
+    if not path.is_file():
+        print(f"Env file not found: {path}", file=sys.stderr)
+        sys.exit(1)
+    return path
+
+
+def build_placeholder_map(
+    launch_dir: Path, from_env: list[str] | None, env_path: Path | None = None
+) -> dict[str, str]:
+    """Placeholder values: --from-env, then .env (or --env-file), then the process environment.
 
     Later --from-env files replace earlier ones. This map is not used for
     TWX_URL or TWX_APPKEY.
     """
     table = dict(os.environ)
-    table.update(read_env_file(launch_dir / ".env", required=False))
+    table.update(read_env_file(env_path or launch_dir / ".env", required=False))
     for name in from_env or []:
         path = Path(name)
         if not path.is_absolute():
@@ -2807,6 +2828,15 @@ def main() -> None:
             "Then .env, then the process environment."
         ),
     )
+    parser.add_argument(
+        "--env-file",
+        metavar="FILE",
+        default=None,
+        help=(
+            "Read FILE instead of .env: TWX_URL, TWX_APPKEY, USE_KEY app keys and placeholder values. "
+            "The path is relative to the current directory. The file must exist."
+        ),
+    )
     parser.add_argument("--continue-on-406", action="store_true",
                         help="Continue after refused extension uploads and list them in the final summary")
     parser.add_argument("--insecure", action="store_true",
@@ -2824,8 +2854,9 @@ def main() -> None:
     launch_dir = Path.cwd()
     work_dir = launch_dir
 
-    # Load .env from current directory
-    load_dotenv(work_dir / ".env")
+    # Load .env (or --env-file) from the current directory
+    env_path = resolve_env_file(launch_dir, args.env_file)
+    load_dotenv(env_path)
 
     # Load control file
     control_path = work_dir / args.config_file
@@ -2892,7 +2923,7 @@ def main() -> None:
         print("\nDry-run complete. Use --apply to execute.")
         return
 
-    placeholders = build_placeholder_map(launch_dir, args.from_env)
+    placeholders = build_placeholder_map(launch_dir, args.from_env, env_path)
 
     # Execute plan
     print("\n" + "=" * 60)
