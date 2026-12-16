@@ -44,8 +44,7 @@ hint: Consider enabling use of system TLS certificates with the `--system-certs`
 | Windows CMD | `set UV_SYSTEM_CERTS=1 && uv run load.py …` | `setx UV_SYSTEM_CERTS 1` (new windows only) |
 | PowerShell | `$env:UV_SYSTEM_CERTS=1; uv run load.py …` | `[Environment]::SetEnvironmentVariable("UV_SYSTEM_CERTS","1","User")` |
 
-uv 0.13 and later call it `--system-certs` / `UV_SYSTEM_CERTS`. Older uv versions use `--native-tls` /
-`UV_NATIVE_TLS=1`; uv 0.13 still accepts them, with a deprecation warning.
+This needs uv 0.13 or later; `uv self update` brings an older uv up to date.
 
 This covers everything uv downloads: Python itself, PyYAML, and the script when you run it from a URL (section 4).
 

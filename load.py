@@ -17,11 +17,11 @@ Usage:
     uv run load.py -c ./import-control.yaml -l ./load.log
                                                          # also append the same output to a log file
 
-Enterprise TLS issue:
-    uv run --native-tls load.py
-    UV_NATIVE_TLS=1 uv run load.py #git bash
-    set UV_NATIVE_TLS=1 && uv run load.py #CMD
-    $env:UV_NATIVE_TLS=1; uv run load.py #Powershell
+Behind Zscaler or another TLS-inspecting proxy (see how-to-use.md section 2):
+    uv run --system-certs load.py
+    UV_SYSTEM_CERTS=1 uv run load.py #git bash
+    set UV_SYSTEM_CERTS=1 && uv run load.py #CMD
+    $env:UV_SYSTEM_CERTS=1; uv run load.py #Powershell
 
 Requires explicit control file via -c/--config-file parameter.
 Supports: import_extension, import_file, upload_file_tree, rest_call, import_data,
