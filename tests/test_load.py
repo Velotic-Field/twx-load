@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import http.server
 import importlib.util
 import io
 import json
+import ssl
 import tempfile
+import threading
 import unittest
 import urllib.error
+import urllib.request
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -169,6 +173,83 @@ class ExtensionImportTest(unittest.TestCase):
         self.assertEqual([], load.extension_report_problems(_report(2, "skipped because it is already installed.")))
         self.assertEqual(["install ALERT: check"], load.extension_report_problems(_report(3, "check")))
         self.assertEqual([], load.extension_report_problems("Not Acceptable"))
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    """Answers /go with a redirect to the server's `target`, anything else with 200 and the appKey it saw."""
+
+    def do_GET(self):
+        self.server.seen.append((self.path, self.headers.get("appKey")))
+        if self.path == "/go":
+            self.send_response(302)
+            self.send_header("Location", self.server.target)
+            self.end_headers()
+            return
+        body = json.dumps({"appKey": self.headers.get("appKey")}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def _start_server():
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    server.seen = []
+    server.target = ""
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+class CredentialProtectionTest(unittest.TestCase):
+    def setUp(self):
+        self.first = _start_server()
+        self.other = _start_server()
+        self.addCleanup(self.first.shutdown)
+        self.addCleanup(self.other.shutdown)
+        self.base = f"http://127.0.0.1:{self.first.server_port}"
+
+    def test_a_same_origin_redirect_is_followed_with_the_key(self):
+        self.first.target = f"{self.base}/landed"
+        self.assertEqual({"appKey": "k1"}, load.http_get_json(f"{self.base}/go", "k1"))
+        self.assertEqual([("/go", "k1"), ("/landed", "k1")], self.first.seen)
+
+    def test_a_cross_origin_redirect_is_refused_and_the_key_is_not_sent(self):
+        self.first.target = f"http://127.0.0.1:{self.other.server_port}/landed"
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            load.http_get_json(f"{self.base}/go", "k1")
+        self.assertEqual([], self.other.seen)
+
+    def test_an_https_to_http_downgrade_is_refused(self):
+        handler = load.SameOriginRedirectHandler()
+        req = urllib.request.Request("https://twx.example.com/Thingworx/x", headers={"appKey": "k1"})
+        with self.assertRaises(urllib.error.HTTPError):
+            handler.redirect_request(req, None, 302, "Found", {}, "http://twx.example.com/Thingworx/x")
+
+    def test_default_ports_count_as_the_same_origin(self):
+        self.assertEqual(load.url_origin("https://Twx.example.com/a"), load.url_origin("https://twx.example.com:443/b"))
+        self.assertNotEqual(load.url_origin("http://twx.example.com/a"), load.url_origin("https://twx.example.com/a"))
+
+
+class TlsVerificationTest(unittest.TestCase):
+    def test_certificates_are_checked_unless_insecure(self):
+        self.assertEqual(ssl.CERT_REQUIRED, load.SSL_CONTEXT.verify_mode)
+        self.assertTrue(load.SSL_CONTEXT.check_hostname)
+        saved = (load.SSL_CONTEXT.check_hostname, load.SSL_CONTEXT.verify_mode)
+        try:
+            load.allow_insecure_tls()
+            self.assertEqual(ssl.CERT_NONE, load.SSL_CONTEXT.verify_mode)
+            self.assertFalse(load.SSL_CONTEXT.check_hostname)
+        finally:
+            load.SSL_CONTEXT.verify_mode = saved[1]
+            load.SSL_CONTEXT.check_hostname = saved[0]
+
+    def test_the_opener_uses_the_shared_context(self):
+        https = [h for h in load.TWX_OPENER.handlers if isinstance(h, urllib.request.HTTPSHandler)]
+        self.assertIs(load.SSL_CONTEXT, https[0]._context)
 
 
 if __name__ == "__main__":

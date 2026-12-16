@@ -1,4 +1,5 @@
-# A round trip against a development ThingWorx server: every step that changes the server is undone at the end.
+# A round trip against a development ThingWorx server you can throw away. It deletes the Thing TwxLoadSample, the
+# SystemRepository folder /twx-load-sample and the local folder out/ without asking: stop if any of them exists.
 # Run from this folder (samples/), with a .env beside it (see .env.example):
 #   uv run ../load.py -c round-trip.yaml            # dry-run: print the plan
 #   uv run ../load.py -c round-trip.yaml --apply    # run it
@@ -33,7 +34,7 @@ import_order:
     target: ./out/tree
     cleanup: true
 
-  # 5. Undo: delete the uploaded folder and the Thing.
+  # 5. Clean up: delete the uploaded folder and the Thing.
   - action: rest_call
     service: /Thingworx/Things/SystemRepository/Services/DeleteFolder
     payload:

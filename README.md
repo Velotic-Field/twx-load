@@ -14,9 +14,11 @@ It is a single standalone script (PEP 723): `uv` installs its only dependency, P
 ## Quick start
 
 ```bash
-# a .env beside you with TWX_URL and TWX_APPKEY (see samples/.env.example)
-uv run load.py -c samples/round-trip.yaml            # dry-run: print the plan
-uv run load.py -c samples/round-trip.yaml --apply    # run it
+# on a development server you can throw away (see "Try it" in how-to-use.md)
+cd samples
+cp .env.example .env                                  # fill in TWX_URL and TWX_APPKEY
+uv run ../load.py -c round-trip.yaml                  # dry-run: print the plan
+uv run ../load.py -c round-trip.yaml --apply          # run it
 ```
 
 Or run the latest release straight from GitHub, without cloning:
@@ -29,7 +31,7 @@ uv run https://github.com/Velotic-Field/twx-load/releases/latest/download/load.p
 | --- | --- |
 | `load.py` | the loader |
 | `how-to-use.md` | how to use it |
-| `samples/` | a round trip you can run against a development server; it undoes its own changes |
+| `samples/` | a round trip for a development server you can throw away; it deletes the fixed names it uses |
 | `tests/` | offline tests: `uv run --with pyyaml python -m unittest discover -s tests` |
 | `CHANGELOG.md` | changes by version |
 

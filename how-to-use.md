@@ -55,8 +55,13 @@ section 7). Those use Python's own certificate check:
   contains the Zscaler root certificate as well as the public roots: `export SSL_CERT_FILE=/path/to/bundle.pem`. Your
   IT can provide the Zscaler root; on macOS you can also export it from Keychain Access.
 
-**Calls to ThingWorx do not check the server's certificate**, so a development server with a self-signed certificate
-works. Use load.py with development and test servers.
+**Calls to ThingWorx check the server's certificate**, like the downloads above. For a server with a self-signed
+certificate, the better way is to trust its CA: add it to the system store on Windows, or to the `SSL_CERT_FILE`
+bundle. Only if that is not possible, add `--insecure`: the certificate is then not checked, and load.py prints a
+warning. Plain `http://` servers, such as a local `http://localhost:8080`, need neither.
+
+A ThingWorx call follows a redirect only to the same scheme, host and port. A redirect anywhere else, including from
+`https://` to `http://`, fails the step, so the app key and session cookies never leave the server you named.
 
 ## 3 Connect to the server
 
@@ -64,9 +69,12 @@ load.py reads two variables, from the process environment or from a `.env` file 
 (the process environment wins):
 
 ```bash
-TWX_URL=http://localhost:8080/Thingworx    # with or without /Thingworx
+# TWX_URL works with or without /Thingworx
+TWX_URL=http://localhost:8080/Thingworx
 TWX_APPKEY=<application key>
 ```
+
+Put a comment on its own line: text after a value, `# …` included, becomes part of the value.
 
 Never commit `.env`. `samples/.env.example` is a template.
 
@@ -87,6 +95,7 @@ uv run load.py -c plan.yaml --apply -l run.log    # also append the output to ru
 | `-l`, `--log-file FILE` | also append the same timestamped lines to FILE (parent folders are created) |
 | `--from-env FILE` | an extra env file for `{{{env:NAME}}}` placeholders (section 7); repeat it, later files win |
 | `--continue-on-406` | when ThingWorx refuses an extension (HTTP 406), go on and list it at the end (section 8) |
+| `--insecure` | do not check the ThingWorx server certificate (section 2); self-signed development servers only |
 
 **Without cloning.** Run the latest release straight from GitHub:
 
@@ -95,14 +104,21 @@ uv run https://github.com/Velotic-Field/twx-load/releases/latest/download/load.p
 ```
 
 Each release attaches `load.py`. A new release keeps working with the control files of the earlier ones: step
-types, their keys and the command-line options are only added, never removed or changed in meaning. When a run must
-be repeatable exactly, for example an acceptance run, name the release instead of `latest`:
+types, their keys and the command-line options are only added, never removed or changed in meaning. A change that
+breaks this is marked **Breaking** in the [CHANGELOG](CHANGELOG.md) and raises the minor version while the version is
+below 1.0, the major version after. When a run must be repeatable, for example an acceptance run, name the release
+instead of `latest`:
 
 ```bash
-uv run https://github.com/Velotic-Field/twx-load/releases/download/v0.16.0/load.py -c plan.yaml --apply
+uv run https://github.com/Velotic-Field/twx-load/releases/download/v0.17.0/load.py -c plan.yaml --apply
 ```
 
 Relative paths in the control file still resolve from your current folder, and `.env` is still read from there.
+
+**A URL run needs the network every time**: uv downloads the script again on each run. To work offline, download a
+release's `load.py` once, check it against the SHA-256 shown on the release page, run it once while online so uv
+caches Python and PyYAML, then use `uv run --offline load.py …`. Files the control file itself downloads (section 7)
+still need the network.
 
 ## 5 The control file
 
@@ -291,11 +307,23 @@ GitHub and elsewhere do not.
   it, the plan goes on and ends with `PLAN COMPLETE WITH n WARNING(S)`, listing each refused file.
 - **`invalid peer certificate: UnknownIssuer`** from uv: section 2.
 - **`CERTIFICATE_VERIFY_FAILED`** from a load.py download on macOS or Linux: section 2, `SSL_CERT_FILE`.
+- **`CERTIFICATE_VERIFY_FAILED`** from a ThingWorx call: the server's certificate is not trusted; section 2 (trust its
+  CA, or `--insecure` for a self-signed development server).
+- **`Refused redirect to another origin`**: the server sent the request to another scheme, host or port. Check
+  `TWX_URL`; an `http://` URL that redirects to `https://` needs `TWX_URL` set to the `https://` address.
 
 ## Try it: the round-trip sample
 
 `samples/round-trip.yaml` waits for the server, imports a Thing, reads it back as JSON and XML, uploads and downloads
-a folder, then deletes the folder and the Thing again. Use a development server.
+a folder, then deletes the folder and the Thing.
+
+**Use a server you can throw away.** The sample uses fixed names and deletes what has them, without asking:
+- the Thing `TwxLoadSample`;
+- the folder `/twx-load-sample` in `SystemRepository`, emptied before the upload and deleted at the end;
+- the local folder `samples/out/`, emptied before the download.
+
+If any of them already exists, stop: do not run the sample. A step that fails leaves what earlier steps created;
+delete it by hand, or run again with `--resume`.
 
 ```bash
 cd samples
@@ -303,3 +331,5 @@ cp .env.example .env        # fill in TWX_URL and TWX_APPKEY
 uv run ../load.py -c round-trip.yaml            # the plan
 uv run ../load.py -c round-trip.yaml --apply    # the round trip; results in samples/out/
 ```
+
+The plan does not compare files. To check the round trip, compare `samples/tree/` with `samples/out/tree/` yourself.

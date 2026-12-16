@@ -78,6 +78,11 @@ the app key. When USE_KEY is omitted, the step uses TWX_APPKEY. The value is
 read from the process environment, or from .env when that variable is unset.
 --from-env does not supply it.
 
+ThingWorx calls check the server certificate. --insecure turns the check off
+for a self-signed development server and prints a warning. A ThingWorx request
+follows a redirect only to the same scheme, host and port, so the app key and
+cookies are never sent elsewhere.
+
 ThingWorx calls in one run share a cookie jar. Set-Cookie values from
 ThingWorx, including JSESSIONID and load-balancer cookies, are sent on later
 ThingWorx requests. GitHub and other non-ThingWorx downloads do not use it.
@@ -245,10 +250,43 @@ def close_run_log(log_file: Any) -> None:
     log_file.close()
 
 
-# Create SSL context that allows self-signed certificates
+# TLS for ThingWorx calls. Certificates and host names are checked unless
+# --insecure turns the checks off (allow_insecure_tls).
 SSL_CONTEXT = ssl.create_default_context()
-SSL_CONTEXT.check_hostname = False
-SSL_CONTEXT.verify_mode = ssl.CERT_NONE
+
+
+def allow_insecure_tls() -> None:
+    """Stop checking ThingWorx certificates and host names (--insecure)."""
+    SSL_CONTEXT.check_hostname = False
+    SSL_CONTEXT.verify_mode = ssl.CERT_NONE
+
+
+def url_origin(url: str) -> tuple[str, str, int | None]:
+    """Scheme, host and effective port of url."""
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.casefold()
+    port = parts.port or {"http": 80, "https": 443}.get(scheme)
+    return scheme, (parts.hostname or "").casefold(), port
+
+
+class SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only within the same origin.
+
+    Every ThingWorx request carries the app key and the session cookies, so a
+    redirect to another scheme, host or port (an HTTPS to HTTP downgrade
+    included) is refused instead of sending them there.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        if url_origin(target) != url_origin(req.full_url):
+            print(f"Refused redirect to another origin: {target}", file=sys.stderr)
+            raise urllib.error.HTTPError(
+                req.full_url, code,
+                f"refused redirect to another origin: {target}", headers, fp,
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
 
 # One jar for every ThingWorx call in this process. Passing context= to
 # urlopen builds a fresh opener and drops Set-Cookie, so those calls go
@@ -257,6 +295,7 @@ TWX_COOKIE_JAR = http.cookiejar.CookieJar()
 TWX_OPENER = urllib.request.build_opener(
     urllib.request.HTTPSHandler(context=SSL_CONTEXT),
     urllib.request.HTTPCookieProcessor(TWX_COOKIE_JAR),
+    SameOriginRedirectHandler(),
 )
 
 
@@ -2770,12 +2809,17 @@ def main() -> None:
     )
     parser.add_argument("--continue-on-406", action="store_true",
                         help="Continue after refused extension uploads and list them in the final summary")
+    parser.add_argument("--insecure", action="store_true",
+                        help="Do not check the ThingWorx server certificate (self-signed development servers only)")
     args = parser.parse_args()
     log_file = open_run_log(args.log_file)
     if log_file is not None:
         attach_log_file(log_file)
         atexit.register(close_run_log, log_file)
         print(f"Logging to: {Path(args.log_file).resolve()}")
+    if args.insecure:
+        allow_insecure_tls()
+        print("WARNING: --insecure: the ThingWorx server certificate is not checked", file=sys.stderr)
 
     launch_dir = Path.cwd()
     work_dir = launch_dir
