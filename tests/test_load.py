@@ -208,8 +208,9 @@ class CredentialProtectionTest(unittest.TestCase):
     def setUp(self):
         self.first = _start_server()
         self.other = _start_server()
-        self.addCleanup(self.first.shutdown)
-        self.addCleanup(self.other.shutdown)
+        for server in (self.first, self.other):
+            self.addCleanup(server.server_close)  # cleanups run last-in first: shutdown, then close
+            self.addCleanup(server.shutdown)
         self.base = f"http://127.0.0.1:{self.first.server_port}"
 
     def test_a_same_origin_redirect_is_followed_with_the_key(self):
