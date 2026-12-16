@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Entities>
+    <Things>
+        <Thing
+         description="twx-load sample: {{{env:TWX_LOAD_SAMPLE_GREETING}}}"
+         documentationContent=""
+         enabled="true"
+         name="TwxLoadSample"
+         projectName=""
+         published="false"
+         tags=""
+         thingTemplate="GenericThing"
+         valueStream="">
+        </Thing>
+    </Things>
+</Entities>

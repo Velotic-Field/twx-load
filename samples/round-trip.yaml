@@ -1,0 +1,43 @@
+# A round trip against a development ThingWorx server: every step that changes the server is undone at the end.
+# Run from this folder (samples/), with a .env beside it (see .env.example):
+#   uv run ../load.py -c round-trip.yaml            # dry-run: print the plan
+#   uv run ../load.py -c round-trip.yaml --apply    # run it
+root_folder: .
+
+import_order:
+  # 1. Wait until the server answers.
+  - action: wait_http
+    url: /Thingworx/health
+    timeout: 120
+
+  # 2. Import one Thing. {{{env:TWX_LOAD_SAMPLE_GREETING}}} in the XML is filled from .env.
+  - action: import_file
+    files:
+      - entities/Things_TwxLoadSample.xml
+
+  # 3. Read it back as JSON and as XML.
+  - action: get
+    entity: Things:TwxLoadSample
+    output: ./out/TwxLoadSample.json
+  - action: export_entity
+    entity: Things:TwxLoadSample
+    output: ./out/TwxLoadSample.xml
+
+  # 4. Upload a folder into SystemRepository, then download it again.
+  - action: upload_file_tree
+    source: ./tree
+    target: SystemRepository/twx-load-sample
+    cleanup: true
+  - action: download_file_tree
+    source: SystemRepository/twx-load-sample
+    target: ./out/tree
+    cleanup: true
+
+  # 5. Undo: delete the uploaded folder and the Thing.
+  - action: rest_call
+    service: /Thingworx/Things/SystemRepository/Services/DeleteFolder
+    payload:
+      path: /twx-load-sample
+  - action: rest_call
+    service: /Thingworx/Resources/EntityServices/Services/DeleteThing
+    payload_file: payloads/delete-thing.json
