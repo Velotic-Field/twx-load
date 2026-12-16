@@ -19,10 +19,10 @@ uv run load.py -c samples/round-trip.yaml            # dry-run: print the plan
 uv run load.py -c samples/round-trip.yaml --apply    # run it
 ```
 
-Or run a fixed version straight from GitHub, without cloning:
+Or run the latest release straight from GitHub, without cloning:
 
 ```bash
-uv run https://raw.githubusercontent.com/Velotic-Field/twx-load/v0.16.0/load.py -c plan.yaml --apply
+uv run https://github.com/Velotic-Field/twx-load/releases/latest/download/load.py -c plan.yaml --apply
 ```
 
 | Path | What it is |

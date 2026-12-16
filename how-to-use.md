@@ -88,11 +88,18 @@ uv run load.py -c plan.yaml --apply -l run.log    # also append the output to ru
 | `--from-env FILE` | an extra env file for `{{{env:NAME}}}` placeholders (section 7); repeat it, later files win |
 | `--continue-on-406` | when ThingWorx refuses an extension (HTTP 406), go on and list it at the end (section 8) |
 
-**Without cloning.** Run a fixed version straight from GitHub. Name a tag or a commit, never `main`, so the same
-command always runs the same code:
+**Without cloning.** Run the latest release straight from GitHub:
 
 ```bash
-uv run https://raw.githubusercontent.com/Velotic-Field/twx-load/v0.16.0/load.py -c plan.yaml --apply
+uv run https://github.com/Velotic-Field/twx-load/releases/latest/download/load.py -c plan.yaml --apply
+```
+
+Each release attaches `load.py`. A new release keeps working with the control files of the earlier ones: step
+types, their keys and the command-line options are only added, never removed or changed in meaning. When a run must
+be repeatable exactly, for example an acceptance run, name the release instead of `latest`:
+
+```bash
+uv run https://github.com/Velotic-Field/twx-load/releases/download/v0.16.0/load.py -c plan.yaml --apply
 ```
 
 Relative paths in the control file still resolve from your current folder, and `.env` is still read from there.
