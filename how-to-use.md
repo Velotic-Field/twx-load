@@ -122,7 +122,7 @@ below 1.0, the major version after. When a run must be repeatable, for example a
 instead of `latest`:
 
 ```bash
-uv run https://github.com/Velotic-Field/twx-load/releases/download/v0.18.0/load.py -c plan.yaml --apply
+uv run https://github.com/Velotic-Field/twx-load/releases/download/v0.19.0/load.py -c plan.yaml --apply
 ```
 
 Relative paths in the control file still resolve from your current folder, and `.env` (or `--env-file`) is still read from there.
