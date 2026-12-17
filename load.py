@@ -72,6 +72,9 @@ direct child entities sit in each non-empty collection, in file order.
 encrypt: [NAME, ...] on rest_call (with payload_file) or import_file sends each
 listed placeholder value to the server's EncryptPropertyValue at apply time and
 uses the encrypted text for that step (PASSWORD fields take only that form).
+An encrypt step prints request statuses only, never a response body.
+
+The dry run checks that local inputs exist (remote references are skipped).
 
 {{{env:NAME}}} in a rest_call payload_file, or in an import_file .xml, is
 replaced at apply time. NAME is an uppercase environment variable. Other
@@ -125,7 +128,7 @@ import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -539,15 +542,15 @@ PLACEHOLDER_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]*")
 
 
 def encrypt_names(step: dict[str, Any]) -> list[str]:
-    """The placeholder names a step encrypts (validated by validate_encrypt_fields)."""
-    return list(step.get("encrypt") or [])
+    """The placeholder names a step encrypts (validated by validate_encrypt_fields: present means non-empty)."""
+    return list(step["encrypt"]) if "encrypt" in step else []
 
 
 def validate_encrypt_fields(steps: list[dict[str, Any]]) -> None:
     """encrypt, when present, is a list of placeholder names on rest_call (with payload_file) or import_file."""
     errors: list[tuple[int, str]] = []
     for index, step in enumerate(steps, 1):
-        if "encrypt" not in step or step.get("encrypt") is None:
+        if "encrypt" not in step:
             continue
         value = step.get("encrypt")
         action = step.get("action", "")
@@ -608,6 +611,9 @@ def encrypted_placeholders(
             print(f"Missing placeholder value: {placeholder_token(name)}", file=sys.stderr)
             sys.exit(1)
         value = table[name]
+        if not value:
+            print(f"Placeholder {placeholder_token(name)} value is empty", file=sys.stderr)
+            sys.exit(1)
         if "\n" in value or "\r" in value:
             print(f"Placeholder {placeholder_token(name)} value must be a single line", file=sys.stderr)
             sys.exit(1)
@@ -616,29 +622,57 @@ def encrypted_placeholders(
     return table
 
 
-ENTITIES_ROOT_RE = re.compile(r"<Entities\b([^>]*)>")
 UNIVERSAL_PLAINTEXT = {"password", "sourceControl", "multiPartSourceControl"}
+# The Importer migrates (drops) password values from exports older than this platform version.
+PROTECTED_PASSWORD_VERSION = (8, 2, 0)
+VERSION_ATTRS = ("majorVersion", "minorVersion", "revision")
 
 
-def check_encrypt_document(file_name: str, raw: str, names: list[str]) -> None:
-    """An .xml whose PASSWORD values are encrypted must be one the Importer keeps them from.
+def check_encrypt_document(file_name: str, raw: str) -> None:
+    """An .xml carrying encrypted PASSWORD values must be one the Importer keeps them from.
 
-    Without schemaVersion on <Entities> the Importer treats the file as an old export and drops current
-    password values; with universal="password" (or a source-control flag) it expects plain text and would
-    encrypt the encrypted value again.
+    The Importer reads the exporting platform version from the <Entities> root (majorVersion, minorVersion,
+    revision); without it, or below 8.2.0, it migrates the values as old passwords and they are lost. With
+    universal="password" (or a source-control flag) it expects plain text and would encrypt them again.
     """
-    if not any(placeholder_token(n) in raw for n in names):
-        return
-    m = ENTITIES_ROOT_RE.search(raw)
-    attrs = dict(re.findall(r'(\w+)="([^"]*)"', m.group(1))) if m else {}
-    if "schemaVersion" not in attrs:
-        print(f"{file_name}: encrypt needs schemaVersion on the <Entities> root (as an export writes it); "
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError as e:
+        print(f"{file_name}: not well-formed XML: {e}", file=sys.stderr)
+        sys.exit(1)
+    if root.tag != "Entities":
+        print(f"{file_name}: encrypt needs an <Entities> root, found <{root.tag}>", file=sys.stderr)
+        sys.exit(1)
+    try:
+        version = tuple(int(root.attrib[a]) for a in VERSION_ATTRS)
+    except (KeyError, ValueError):
+        version = None
+    if version is None or version < PROTECTED_PASSWORD_VERSION:
+        print(f"{file_name}: encrypt needs the exporting platform version on the <Entities> root "
+              f"({', '.join(VERSION_ATTRS)}, 8.2.0 or later, as an export writes it); "
               "without it ThingWorx drops password values", file=sys.stderr)
         sys.exit(1)
-    flags = set(filter(None, re.split(r"[,;\s]+", attrs.get("universal", ""))))
+    flags = set(filter(None, re.split(r"[,;\s]+", root.attrib.get("universal", ""))))
     if flags & UNIVERSAL_PLAINTEXT:
-        print(f"{file_name}: <Entities universal=\"{attrs['universal']}\"> already takes plain-text passwords; "
+        print(f"{file_name}: <Entities universal=\"{root.attrib['universal']}\"> already takes plain-text passwords; "
               "remove encrypt for this file", file=sys.stderr)
+        sys.exit(1)
+
+
+def check_encrypt_inputs(paths: list[Path], names: list[str]) -> None:
+    """Before any request of an import_file step: every .xml using an encrypt name passes the root check,
+    and every name is used by some .xml."""
+    texts: list[str] = []
+    for path in paths:
+        if path.suffix.lower() != ".xml":
+            continue
+        raw = read_utf8_text(path)
+        texts.append(raw)
+        if any(placeholder_token(n) in raw for n in names):
+            check_encrypt_document(path.name, raw)
+    unused = unused_encrypt_names(names, texts)
+    if unused:
+        print(f"encrypt names no placeholder in the step's .xml files: {', '.join(unused)}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -777,6 +811,9 @@ def build_multipart_body_file_repository(
     return b"".join(parts)
 
 
+QUIET_NOTE = "response body not shown: the request carries encrypted values"
+
+
 def post_multipart(
     url: str,
     app_key: str,
@@ -786,8 +823,12 @@ def post_multipart(
     timeout: float = HTTP_TIMEOUT_S,
     label: str = "Upload",
     report_codes: frozenset[int] = frozenset(),
+    quiet: bool = False,
 ) -> int:
-    """Return successful statuses and report codes handled by the caller."""
+    """Return successful statuses and report codes handled by the caller.
+
+    quiet (a request carrying encrypted values) prints status codes only, never a response body.
+    """
     headers = {
         "appKey": app_key,
         "X-XSRF-TOKEN": XSRF_TOKEN,
@@ -807,6 +848,9 @@ def post_multipart(
     except urllib.error.HTTPError as e:
         code = e.code
         err_body = e.read().decode("utf-8", errors="replace")
+        if quiet:
+            print(f"{label} HTTP {code} ({QUIET_NOTE})", file=sys.stderr)
+            sys.exit(1)
         if code in report_codes:
             print(f"{label} HTTP {code}", file=sys.stderr, flush=True)
             problems = extension_report_problems(err_body)
@@ -835,8 +879,9 @@ def execute_rest_call(
     payload: str = "",
     headers: dict[str, str] | None = None,
     timeout: float = HTTP_TIMEOUT_S,
+    quiet: bool = False,
 ) -> None:
-    """Execute arbitrary REST call to ThingWorx."""
+    """Execute arbitrary REST call to ThingWorx. quiet prints status codes only, never a response body."""
     merged_headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
@@ -871,9 +916,15 @@ def execute_rest_call(
             body_bytes = resp.read()
             text = body_bytes.decode("utf-8", errors="replace")
             snippet = text[:200] if text else ""
-            print(f"{label} HTTP {code}: {snippet}", flush=True)
+            if quiet:
+                print(f"{label} HTTP {code}", flush=True)
+            else:
+                print(f"{label} HTTP {code}: {snippet}", flush=True)
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="replace")
+        if quiet:
+            print(f"{label} HTTP {e.code} ({QUIET_NOTE})", file=sys.stderr)
+            sys.exit(1)
         print(f"{label} HTTP {e.code}: {err_body[:4000]}", file=sys.stderr)
         sys.exit(1)
     except (urllib.error.URLError, TimeoutError, socket.timeout) as e:
@@ -1743,22 +1794,18 @@ def summarize_entities(xml_text: str) -> str | None:
 
 
 def import_one_file(
-    file_path: Path, url: str, app_key: str, placeholders: dict[str, str],
-    seen_texts: list[str] | None = None, encrypted: list[str] | None = None,
+    file_path: Path, url: str, app_key: str, placeholders: dict[str, str], *, quiet: bool = False,
 ) -> None:
-    """POST a single entity file to the Importer endpoint. The .xml text before substitution goes to seen_texts."""
+    """POST a single entity file to the Importer endpoint. quiet (encrypted values) omits the content summary
+    and any response body."""
     boundary = f"----pyloader_{secrets.token_hex(12)}"
     file_bytes: bytes | None = None
     summary: str | None = None
     if file_path.suffix.lower() == ".xml":
         content_type = "text/xml"
         raw = read_utf8_text(file_path)
-        if seen_texts is not None:
-            seen_texts.append(raw)
-        if encrypted:
-            check_encrypt_document(file_path.name, raw, encrypted)
         text = substitute_placeholders(raw, placeholders)
-        summary = summarize_entities(text)
+        summary = None if quiet else summarize_entities(text)
         file_bytes = text.encode("utf-8")
     else:
         content_type = "application/octet-stream"
@@ -1769,7 +1816,7 @@ def import_one_file(
     body = build_multipart_body_single_file(
         file_path, boundary, content_type, file_bytes=file_bytes
     )
-    post_multipart(url, app_key, body, boundary, label="Importer")
+    post_multipart(url, app_key, body, boundary, label="Importer", quiet=quiet)
 
 
 def resolve_local_folder(work_dir: Path, name: str) -> Path:
@@ -1845,45 +1892,36 @@ def action_import_file(
     pause_s = import_file_pause_seconds(step)
     pause_label = format_pause_seconds(pause_s)
     url = f"{base_url}/Importer?{IMPORTER_QUERY}"
-    imported = False
-    # encrypt: the values are encrypted once for the step; a name no imported .xml uses fails the step at its end.
-    table = encrypted_placeholders(step, base_url, app_key, placeholders)
-    seen_texts: list[str] = []
-
-    def import_next(file_path: Path) -> None:
-        nonlocal imported
-        if imported and pause_s > 0:
-            print(f"  Pausing {pause_label}s")
-            time.sleep(pause_s)
-        import_one_file(file_path, url, app_key, table, seen_texts, encrypt_names(step))
-        imported = True
-
-    for file_str in files:
-        with open_local_input(work_dir, file_str) as file_path:
+    names = encrypt_names(step)
+    with ExitStack() as stack:
+        paths: list[Path] = []
+        for file_str in files:
+            file_path = stack.enter_context(open_local_input(work_dir, file_str))
             if is_tar_gz_name(file_path.name):
-                with extracted_zip_tree(file_path) as extract_dir:
-                    for _rel, member in xml_archive_members(extract_dir):
-                        import_next(member)
+                extract_dir = stack.enter_context(extracted_zip_tree(file_path))
+                paths.extend(member for _rel, member in xml_archive_members(extract_dir))
             else:
-                import_next(file_path)
+                paths.append(file_path)
+        for folder in folders:
+            if not isinstance(folder, dict) or not folder.get("name"):
+                print(f"  Invalid folder entry: {folder!r}", file=sys.stderr)
+                sys.exit(1)
+            name = folder["name"]
+            recursively = bool(folder.get("recursively", False))
+            xml_files = find_xml_files(resolve_local_folder(work_dir, name), recursively=recursively)
+            mode = "recursive" if recursively else "non-recursive"
+            print(f"  Folder {name} ({mode}): {len(xml_files)} xml file(s)")
+            paths.extend(xml_files)
 
-    for folder in folders:
-        if not isinstance(folder, dict) or not folder.get("name"):
-            print(f"  Invalid folder entry: {folder!r}", file=sys.stderr)
-            sys.exit(1)
-        name = folder["name"]
-        recursively = bool(folder.get("recursively", False))
-        folder_path = resolve_local_folder(work_dir, name)
-        xml_files = find_xml_files(folder_path, recursively=recursively)
-        mode = "recursive" if recursively else "non-recursive"
-        print(f"  Folder {name} ({mode}): {len(xml_files)} xml file(s)")
-        for file_path in xml_files:
-            import_next(file_path)
-
-    unused = unused_encrypt_names(encrypt_names(step), seen_texts)
-    if unused:
-        print(f"encrypt names no placeholder in the imported .xml files: {', '.join(unused)}", file=sys.stderr)
-        sys.exit(1)
+        # encrypt: all files are checked before any request; the values are encrypted once for the step.
+        if names:
+            check_encrypt_inputs(paths, names)
+        table = encrypted_placeholders(step, base_url, app_key, placeholders)
+        for index, file_path in enumerate(paths):
+            if index and pause_s > 0:
+                print(f"  Pausing {pause_label}s")
+                time.sleep(pause_s)
+            import_one_file(file_path, url, app_key, table, quiet=bool(names))
 
 
 def archive_members(
@@ -2048,6 +2086,7 @@ def action_rest_call(
         method=method,
         payload=payload,
         timeout=timeout,
+        quiet=bool(encrypt_names(step)),
     )
 
 
@@ -2819,6 +2858,56 @@ def execute_step(
     return []
 
 
+LOCAL_WRITER_ACTIONS = ("shell", "get", "export_entity", "export_project", "download_file_tree")
+
+
+def step_local_inputs(step: dict[str, Any]) -> list[tuple[str, str]]:
+    """(kind, path) for the local inputs a step reads; remote references are left out."""
+    action = step.get("action", "")
+    refs: list[tuple[str, str]] = []
+    if action in ("import_extension", "import_file", "upload_file") or (
+            action == "import_data" and not step.get("files_zipped")):
+        refs += [("file", f) for f in step.get("files") or [] if isinstance(f, str)]
+    if action == "import_data" and isinstance(step.get("files_zipped"), str):
+        refs.append(("file", step["files_zipped"]))
+    if action == "import_file":
+        refs += [("folder", f["name"]) for f in step.get("folders") or []
+                 if isinstance(f, dict) and isinstance(f.get("name"), str)]
+    if action == "rest_call" and isinstance(step.get("payload_file"), str):
+        refs.append(("file", step["payload_file"]))
+    if action == "upload_file_tree" and isinstance(step.get("source"), str):
+        refs.append(("source", step["source"]))
+    return [(kind, ref.strip()) for kind, ref in refs if ref.strip() and not is_remote_file_ref(ref.strip())]
+
+
+def check_local_inputs(steps: list[dict[str, Any]], work_dir: Path, start: int = 1) -> None:
+    """Local inputs of the steps from start on must exist, resolved against work_dir as the steps resolve them.
+
+    After a step that can write local files (shell, get, export_*, download_file_tree) a missing input is
+    only noted: that step may create it.
+    """
+    errors: list[tuple[int, str]] = []
+    notes: list[tuple[int, str]] = []
+    after_writer = False
+    for index, step in enumerate(steps, 1):
+        if index < start or not isinstance(step, dict):
+            continue
+        for kind, ref in step_local_inputs(step):
+            path = work_dir / ref
+            found = path.is_dir() if kind == "folder" else (path.exists() if kind == "source" else path.is_file())
+            if not found:
+                (notes if after_writer else errors).append((index, f"{kind} not found: {path}"))
+        after_writer = after_writer or step.get("action") in LOCAL_WRITER_ACTIONS
+    for index, message in notes:
+        print(f"  note [{index}] {message} (an earlier step may create it)")
+    if not errors:
+        return
+    print("\nLocal input check failed:", file=sys.stderr)
+    for index, message in errors:
+        print(f"  [{index}] {message}", file=sys.stderr)
+    sys.exit(1)
+
+
 def print_plan(steps: list[dict[str, Any]]) -> None:
     """Print the import plan without executing."""
     print(f"Import plan ({len(steps)} steps):")
@@ -3059,6 +3148,7 @@ def main() -> None:
     validate_use_key_fields(steps)
     validate_encrypt_fields(steps)
     check_github_release_refs(steps)
+    check_local_inputs(steps, work_dir, start)
 
     if not args.apply:
         if start > 1:

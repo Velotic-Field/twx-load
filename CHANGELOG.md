@@ -6,9 +6,15 @@
   placeholder value is encrypted with the target server's key (`EncryptPropertyValue`) and the encrypted text
   replaces `{{{env:NAME}}}` in that step. ThingWorx keeps PASSWORD fields only in that form, so a Persistence
   Provider's password can now be set by one plan. A listed name that the step does not use, an inline `payload`,
-  or a failed encryption stops the plan. For `import_file`, a file that uses an `encrypt` name must have
-  `schemaVersion` on its `<Entities>` root and no `universal="password"` (which already takes plain text); otherwise
-  the plan stops before posting it. Values are never printed. Without `encrypt` nothing changes.
+  an empty or missing `encrypt` list, an empty value, or a failed encryption stops the plan. For `import_file`, every
+  .xml of the step is read with an XML parser before any request; a file that uses an `encrypt` name must carry the
+  exporting platform version (`majorVersion`, `minorVersion`, `revision`, 8.2.0 or later) on its `<Entities>` root
+  and no `universal="password"` (which already takes plain text). Values are never printed, and an `encrypt` step
+  prints only the status of its requests, never a response body. Without `encrypt` nothing changes.
+- The dry run (and `--apply`, before the first step) checks that local inputs exist: `files`, `payload_file`,
+  `files_zipped`, `import_file` folders and the `upload_file_tree` `source`, resolved as the steps resolve them;
+  remote references are skipped. After a `shell`, `get`, `export_*` or `download_file_tree` step a missing input is
+  only noted, because that step may create it.
 
 ## [0.18.0] - 2026-12-16
 

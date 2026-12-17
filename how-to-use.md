@@ -92,7 +92,7 @@ uv run load.py -c plan.yaml --env-file compose.env.local --apply
 ## 4 Run it
 
 ```bash
-uv run load.py -c plan.yaml                       # dry-run: print the numbered plan; no ThingWorx call
+uv run load.py -c plan.yaml                       # dry-run: print the numbered plan, check local inputs; no ThingWorx call
 uv run load.py -c plan.yaml --apply               # run every step
 uv run load.py -c plan.yaml --apply --resume 7    # after a failure: start again at step 7
 uv run load.py -c plan.yaml --apply -l run.log    # also append the output to run.log
@@ -305,20 +305,29 @@ placeholders under `encrypt` on a `rest_call` or an `import_file` step:
   encrypt: [DB_PASSWORD]
 - action: rest_call                       # enables the provider if it can connect
   service: /Thingworx/PersistenceProviders/MyProvider/Services/ActivatePersistenceProvider
+- action: rest_call                       # opens the connection pool (activation does not)
+  service: /Thingworx/PersistenceProviders/MyProvider/Services/ConnectDataSource
 ```
+
+Both services answer HTTP 200 with a `result` that may be `false`; check the provider (`IsConnected`) afterwards.
 
 At `--apply` time each listed value is read as usual, sent to the server's
 `Resources/EncryptionServices/Services/EncryptPropertyValue` with the step's app key, and the returned text
 replaces the placeholder in that step only; other placeholders are filled as usual. Each step encrypts again,
-because the key belongs to the server. Neither the value nor the encrypted text is printed; dry-run only lists the
-names. A listed name that no placeholder of the step uses stops the plan (for `rest_call` before the call, for
-`import_file` after its imports). The encrypted text is plain characters, so a value with `"`, `\` or `<` cannot
+because the key belongs to the server. Neither the value nor the encrypted text is printed, and an `encrypt` step
+prints only the status of its requests, never a response body (a service may echo what it received); dry-run only
+lists the names. `encrypt` must list at least one name (`encrypt:` with nothing after it is an error, not "none").
+An empty value stops the plan; spaces inside a value are kept. A listed name that no placeholder of the step uses
+stops the plan before any request. The encrypted text is plain characters, so a value with `"`, `\` or `<` cannot
 break the JSON or XML around it.
 
 For `import_file`, the ThingWorx Importer keeps a PASSWORD value only from a document whose `<Entities>` root carries
-`schemaVersion` (an export writes it); without it the value is dropped. A root with `universal="password"` (or a
-source-control flag) takes plain text instead, and the platform encrypts it on import: use a plain placeholder
-there, not `encrypt`. load.py stops before posting a file that uses an `encrypt` name and has either root.
+the exporting platform version, `majorVersion`, `minorVersion` and `revision`, 8.2.0 or later (an export writes
+them); without them the Importer treats the value as an old-format password and it is lost. A root with
+`universal="password"` (or a source-control flag) takes plain text instead, and the platform encrypts it on import:
+use a plain placeholder there, not `encrypt`. The easiest template is a current export of the entity. Before any
+request of the step, load.py reads every .xml of the step with an XML parser and stops if a file that uses an
+`encrypt` name has neither root.
 
 **Remote files.** `files`, `payload_file`, `files_zipped` and the `upload_file_tree` `source` accept an
 `http(s)` URL; the file is downloaded first. A GitHub release URL may use `*` in the file name only, for example
