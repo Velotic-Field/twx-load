@@ -387,11 +387,11 @@ class EncryptTest(unittest.TestCase):
             '<Entities majorVersion="8" minorVersion="1" revision="9">': "exporting platform version",
             '<Entities majorVersion="10" minorVersion="x" revision="0">': "exporting platform version",
             f'<!-- <Entities {version}> --><Entities>': "exporting platform version",
-            f'<Entities {version} universal="password">': "already takes plain-text passwords",
-            f"<Entities {version} universal='password'>": "already takes plain-text passwords",
-            f'<Entities {version} universal = "password">': "already takes plain-text passwords",
-            f'<Entities {version} universal="sourceControl;password">': "already takes plain-text passwords",
-            f'<Entities {version} universal="multiPartSourceControl">': "already takes plain-text passwords",
+            f'<Entities {version} universal="password">': "plain-text password or source-control export",
+            f"<Entities {version} universal='password'>": "plain-text password or source-control export",
+            f'<Entities {version} universal = "password">': "plain-text password or source-control export",
+            f'<Entities {version} universal="sourceControl;password">': "plain-text password or source-control export",
+            f'<Entities {version} universal="multiPartSourceControl">': "plain-text password or source-control export",
         }
         for root, message in cases.items():
             with self.subTest(root=root):

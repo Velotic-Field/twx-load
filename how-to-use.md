@@ -324,8 +324,9 @@ break the JSON or XML around it.
 For `import_file`, the ThingWorx Importer keeps a PASSWORD value only from a document whose `<Entities>` root carries
 the exporting platform version, `majorVersion`, `minorVersion` and `revision`, 8.2.0 or later (an export writes
 them); without them the Importer treats the value as an old-format password and it is lost. A root with
-`universal="password"` (or a source-control flag) takes plain text instead, and the platform encrypts it on import:
-use a plain placeholder there, not `encrypt`. The easiest template is a current export of the entity. Before any
+`universal="password"` takes plain text instead, and the platform encrypts it on import: use a plain placeholder
+there, not `encrypt`. The source-control flags (`sourceControl`, `multiPartSourceControl`) are refused as well, to
+be safe; `encrypt` is not meant for source-control exports. The easiest template is a current export of the entity. Before any
 request of the step, load.py reads every .xml of the step with an XML parser and stops if a file that uses an
 `encrypt` name has neither root.
 

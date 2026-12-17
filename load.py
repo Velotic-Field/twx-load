@@ -633,7 +633,8 @@ def check_encrypt_document(file_name: str, raw: str) -> None:
 
     The Importer reads the exporting platform version from the <Entities> root (majorVersion, minorVersion,
     revision); without it, or below 8.2.0, it migrates the values as old passwords and they are lost. With
-    universal="password" (or a source-control flag) it expects plain text and would encrypt them again.
+    universal="password" it expects plain text and would encrypt them again; the two source-control flags are
+    refused too, conservatively (encrypt is not meant for source-control exports).
     """
     try:
         root = ET.fromstring(raw)
@@ -654,8 +655,8 @@ def check_encrypt_document(file_name: str, raw: str) -> None:
         sys.exit(1)
     flags = set(filter(None, re.split(r"[,;\s]+", root.attrib.get("universal", ""))))
     if flags & UNIVERSAL_PLAINTEXT:
-        print(f"{file_name}: <Entities universal=\"{root.attrib['universal']}\"> already takes plain-text passwords; "
-              "remove encrypt for this file", file=sys.stderr)
+        print(f"{file_name}: <Entities universal=\"{root.attrib['universal']}\"> marks a plain-text password or "
+              "source-control export; remove encrypt for this file", file=sys.stderr)
         sys.exit(1)
 
 
