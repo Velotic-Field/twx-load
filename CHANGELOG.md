@@ -11,8 +11,12 @@
   exporting platform version (`majorVersion`, `minorVersion`, `revision`, 8.2.0 or later) on its `<Entities>` root
   and no `universal="password"` (which already takes plain text) or source-control flag. Values are never printed, and an `encrypt` step
   prints only the status of its requests, never a response body. Without `encrypt` nothing changes.
+- `import_file` now gathers all inputs of a step (downloads, unpacked archives, folder listings) before its first
+  import, with or without `encrypt`: a later file that cannot be fetched stops the step before any import, and the
+  step's temporary files exist together. Import order and `pause` are unchanged; nothing is rolled back.
 - The dry run (and `--apply`, before the first step) checks that local inputs exist: `files`, `payload_file`,
-  `files_zipped`, `import_file` folders and the `upload_file_tree` `source`, resolved as the steps resolve them;
+  `files_zipped` and the `import_data` `files` next to it, `import_file` folders and the `upload_file_tree` `source`,
+  resolved as the steps resolve them;
   remote references are skipped. After a `shell`, `get`, `export_*` or `download_file_tree` step a missing input is
   only noted, because that step may create it.
 

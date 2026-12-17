@@ -182,6 +182,10 @@ Every step may also set `USE_KEY` (section 7).
 placeholders in the XML are filled at import time (section 7); `encrypt` (section 7) puts server-encrypted values
 into PASSWORD fields. For each XML file whose root is `Entities`, the number of entities per collection is printed.
 
+The step first gathers all its inputs (downloads, unpacked `.tar.gz` files, folder listings) and then imports them
+in order. So a later file that cannot be fetched stops the step before its first import, all temporary files of the
+step exist at the same time, and nothing is rolled back if an import fails part way.
+
 ### import_data: import data (.twx)
 
 ```yaml
@@ -321,14 +325,18 @@ An empty value stops the plan; spaces inside a value are kept. A listed name tha
 stops the plan before any request. The encrypted text is plain characters, so a value with `"`, `\` or `<` cannot
 break the JSON or XML around it.
 
-For `import_file`, the ThingWorx Importer keeps a PASSWORD value only from a document whose `<Entities>` root carries
-the exporting platform version, `majorVersion`, `minorVersion` and `revision`, 8.2.0 or later (an export writes
-them); without them the Importer treats the value as an old-format password and it is lost. A root with
-`universal="password"` takes plain text instead, and the platform encrypts it on import: use a plain placeholder
-there, not `encrypt`. The source-control flags (`sourceControl`, `multiPartSourceControl`) are refused as well, to
-be safe; `encrypt` is not meant for source-control exports. The easiest template is a current export of the entity. Before any
-request of the step, load.py reads every .xml of the step with an XML parser and stops if a file that uses an
-`encrypt` name has neither root.
+For `import_file`, the ThingWorx Importer reads the exporting platform version from the `<Entities>` root
+(`majorVersion`, `minorVersion`, `revision`; an export writes them). For a version without protected passwords, or a
+root without the version, it treats the value as an old-format password and it is lost. A root with
+`universal="password"` takes plain text instead, and the platform encrypts it on import (an encrypted value there
+would be encrypted again): use a plain placeholder there, not `encrypt`.
+
+load.py's own rule for a file that uses an `encrypt` name is stricter than the platform: all three version
+attributes as integers, 8.2.0 or later (some older patch releases also work, and 10.x accepts a missing `revision`,
+but load.py does not rely on that), and no `universal` password or source-control flag (`sourceControl`,
+`multiPartSourceControl`; `encrypt` is not meant for source-control exports). The easiest template is a current
+export of the entity. Before any request of the step, load.py reads every .xml of the step with an XML parser and
+stops if such a file breaks the rule. All listed values are checked before the first encryption request.
 
 **Remote files.** `files`, `payload_file`, `files_zipped` and the `upload_file_tree` `source` accept an
 `http(s)` URL; the file is downloaded first. A GitHub release URL may use `*` in the file name only, for example

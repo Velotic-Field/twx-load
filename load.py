@@ -564,6 +564,8 @@ def validate_encrypt_fields(steps: list[dict[str, Any]]) -> None:
             errors.append((index, "encrypt lists a name twice"))
         elif action == "rest_call" and not step.get("payload_file"):
             errors.append((index, "encrypt on rest_call needs payload_file (an inline payload is not substituted)"))
+        elif action == "import_file" and not step.get("files") and not step.get("folders"):
+            errors.append((index, "encrypt on import_file needs files or folders that use the names"))
     if not errors:
         return
     print("\nencrypt check failed:", file=sys.stderr)
@@ -606,7 +608,7 @@ def encrypted_placeholders(
     if not names:
         return placeholders
     table = dict(placeholders)
-    for name in names:
+    for name in names:  # every value is checked before the first encryption request
         if name not in table:
             print(f"Missing placeholder value: {placeholder_token(name)}", file=sys.stderr)
             sys.exit(1)
@@ -617,13 +619,15 @@ def encrypted_placeholders(
         if "\n" in value or "\r" in value:
             print(f"Placeholder {placeholder_token(name)} value must be a single line", file=sys.stderr)
             sys.exit(1)
-        table[name] = encrypt_value(base_url, app_key, name, value)
+    for name in names:
+        table[name] = encrypt_value(base_url, app_key, name, table[name])
         print(f"  encrypted {placeholder_token(name)} with the server's key")
     return table
 
 
 UNIVERSAL_PLAINTEXT = {"password", "sourceControl", "multiPartSourceControl"}
-# The Importer migrates (drops) password values from exports older than this platform version.
+# load.py's conservative floor: from 8.2.0 every release supports protected passwords (some older patch
+# releases do too); below it, or without a version, the Importer migrates (drops) password values.
 PROTECTED_PASSWORD_VERSION = (8, 2, 0)
 VERSION_ATTRS = ("majorVersion", "minorVersion", "revision")
 
@@ -650,7 +654,7 @@ def check_encrypt_document(file_name: str, raw: str) -> None:
         version = None
     if version is None or version < PROTECTED_PASSWORD_VERSION:
         print(f"{file_name}: encrypt needs the exporting platform version on the <Entities> root "
-              f"({', '.join(VERSION_ATTRS)}, 8.2.0 or later, as an export writes it); "
+              f"({', '.join(VERSION_ATTRS)}, 8.2.0 or later, as an export writes it; load.py's rule); "
               "without it ThingWorx drops password values", file=sys.stderr)
         sys.exit(1)
     flags = set(filter(None, re.split(r"[,;\s]+", root.attrib.get("universal", ""))))
@@ -2866,8 +2870,8 @@ def step_local_inputs(step: dict[str, Any]) -> list[tuple[str, str]]:
     """(kind, path) for the local inputs a step reads; remote references are left out."""
     action = step.get("action", "")
     refs: list[tuple[str, str]] = []
-    if action in ("import_extension", "import_file", "upload_file") or (
-            action == "import_data" and not step.get("files_zipped")):
+    if action in ("import_extension", "import_file", "upload_file", "import_data"):
+        # import_data reads files as paths of their own, next to (not inside) files_zipped
         refs += [("file", f) for f in step.get("files") or [] if isinstance(f, str)]
     if action == "import_data" and isinstance(step.get("files_zipped"), str):
         refs.append(("file", step["files_zipped"]))

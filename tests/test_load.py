@@ -12,6 +12,8 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
+from typing import Any
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -470,6 +472,15 @@ class EncryptTest(unittest.TestCase):
                 if status != 200:
                     self.assertIn("response body not shown", err)
 
+    def test_every_value_is_checked_before_the_first_encryption_request(self):
+        self.ENV = "TWX_APPKEY=k1\nDB_PASSWORD=s3cret\nSECOND=\n"
+        plan = self.REST.replace("[DB_PASSWORD]", "[DB_PASSWORD, SECOND]")
+        body = '{"a": "{{{env:DB_PASSWORD}}}", "b": "{{{env:SECOND}}}"}'
+        code, _, err = self.run_plan(plan, {"body.json": body}, "--apply")
+        self.assertNotEqual(0, code)
+        self.assertIn("{{{env:SECOND}}} value is empty", err)
+        self.assertEqual([], self.server.posted)
+
     def test_dry_run_lists_the_names_and_calls_nothing(self):
         code, out, err = self.run_plan(self.REST, {"body.json": self.BODY})
         self.assertEqual(0, code, err)
@@ -488,6 +499,7 @@ class EncryptTest(unittest.TestCase):
             "- action: import_file\n  files: [p.xml]\n  encrypt: null\n": "list of placeholder names",
             "- action: import_file\n  files: [p.xml]\n  encrypt: []\n": "list of placeholder names",
             self.REST.replace("[DB_PASSWORD]", ""): "list of placeholder names",
+            "- action: import_file\n  encrypt: [DB_PASSWORD]\n": "needs files or folders",
         }
         for plan, message in cases.items():
             with self.subTest(plan=plan):
@@ -501,17 +513,27 @@ class EncryptTest(unittest.TestCase):
 class LocalInputCheckTest(unittest.TestCase):
     """The dry run checks that local inputs exist, as the steps resolve them; remote references are skipped."""
 
-    def run_plan(self, plan: str, files: dict[str, str]) -> tuple[int, str, str]:
+    def setUp(self):
+        self.server = _start_server()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def run_plan(self, plan: str, files: dict[str, Any], *extra: str) -> tuple[int, str, str]:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "plan.yaml").write_text(plan, encoding="utf-8")
-            for name, text in files.items():
+            for name, content in files.items():
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
-                (root / name).write_text(text, encoding="utf-8")
-            (root / "check.env").write_text("TWX_URL=http://127.0.0.1:9/Thingworx\nTWX_APPKEY=k\n", encoding="utf-8")
+                if isinstance(content, bytes):
+                    (root / name).write_bytes(content)
+                else:
+                    (root / name).write_text(content, encoding="utf-8")
+            (root / "check.env").write_text(
+                f"TWX_URL=http://127.0.0.1:{self.server.server_port}/Thingworx\nTWX_APPKEY=k\n", encoding="utf-8")
+            argv = ["load.py", "-c", "plan.yaml", "--env-file", "check.env", *extra]
             out, err, code = io.StringIO(), io.StringIO(), 0
             with chdir(root), mock.patch.dict(load.os.environ, {}, clear=True), \
-                    mock.patch.object(load.sys, "argv", ["load.py", "-c", "plan.yaml", "--env-file", "check.env"]), \
+                    mock.patch.object(load.sys, "argv", argv), \
                     redirect_stdout(out), redirect_stderr(err):
                 try:
                     load.main()
@@ -542,10 +564,29 @@ class LocalInputCheckTest(unittest.TestCase):
         self.assertEqual(0, code, err)
         self.assertIn("note [2] file not found", out)
 
-    def test_import_data_files_inside_files_zipped_are_not_checked(self):
-        plan = "import_order:\n- action: import_data\n  files_zipped: data.zip\n  files: [inside.twx]\n"
-        code, _, err = self.run_plan(plan, {"data.zip": ""})
+    def test_import_data_checks_its_files_with_and_without_files_zipped(self):
+        """files are paths of their own, read after the members of files_zipped."""
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("inside.twx", "member")
+        data_zip = buffer.getvalue()
+        with_zip = "import_order:\n- action: import_data\n  files_zipped: data.zip\n  files: [single.twx]\n"
+        without_zip = "import_order:\n- action: import_data\n  files: [single.twx]\n"
+        for plan in (with_zip, without_zip):
+            for extra in ((), ("--apply",)):
+                with self.subTest(plan=plan, extra=extra):
+                    self.server.posted.clear()
+                    code, _, err = self.run_plan(plan, {"data.zip": data_zip}, *extra)
+                    self.assertNotEqual(0, code)
+                    self.assertIn("[1] file not found", err)
+                    self.assertIn("single.twx", err)
+                    self.assertEqual([], self.server.posted)
+        code, _, err = self.run_plan(with_zip, {"data.zip": data_zip, "single.twx": "single"}, "--apply")
         self.assertEqual(0, code, err)
+        bodies = [text for path, _, text in self.server.posted if path.startswith("/Thingworx/DataImporter")]
+        self.assertEqual(2, len(bodies))
+        self.assertIn("member", bodies[0])
+        self.assertIn("single", bodies[1])
 
 
 class TlsVerificationTest(unittest.TestCase):
