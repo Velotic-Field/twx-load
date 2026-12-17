@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.19.0] - 2026-12-17
+
+- New `encrypt: [NAME, ...]` on `rest_call` (with `payload_file`) and `import_file`: at `--apply` time each listed
+  placeholder value is encrypted with the target server's key (`EncryptPropertyValue`) and the encrypted text
+  replaces `{{{env:NAME}}}` in that step. ThingWorx keeps PASSWORD fields only in that form, so a Persistence
+  Provider's password can now be set by one plan. A listed name that the step does not use, an inline `payload`,
+  or a failed encryption stops the plan. For `import_file`, a file that uses an `encrypt` name must have
+  `schemaVersion` on its `<Entities>` root and no `universal="password"` (which already takes plain text); otherwise
+  the plan stops before posting it. Values are never printed. Without `encrypt` nothing changes.
+
 ## [0.18.0] - 2026-12-16
 
 - New `--env-file FILE`: read FILE instead of `.env`, for `TWX_URL`, `TWX_APPKEY`, `USE_KEY` app keys and placeholder

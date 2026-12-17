@@ -69,6 +69,10 @@ order. A member that is not .xml fails the step. A .zip in files is posted
 as one file. Each imported .xml whose root is Entities also prints how many
 direct child entities sit in each non-empty collection, in file order.
 
+encrypt: [NAME, ...] on rest_call (with payload_file) or import_file sends each
+listed placeholder value to the server's EncryptPropertyValue at apply time and
+uses the encrypted text for that step (PASSWORD fields take only that form).
+
 {{{env:NAME}}} in a rest_call payload_file, or in an import_file .xml, is
 replaced at apply time. NAME is an uppercase environment variable. Other
 {{...}} text, including skill slots such as {{assetId}}, is left unchanged.
@@ -527,6 +531,121 @@ def substitute_placeholders(text: str, table: dict[str, str]) -> str:
         return value
 
     return PLACEHOLDER_RE.sub(repl, text)
+
+
+ENCRYPT_ACTIONS = ("rest_call", "import_file")
+ENCRYPT_SERVICE = "/Resources/EncryptionServices/Services/EncryptPropertyValue"
+PLACEHOLDER_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]*")
+
+
+def encrypt_names(step: dict[str, Any]) -> list[str]:
+    """The placeholder names a step encrypts (validated by validate_encrypt_fields)."""
+    return list(step.get("encrypt") or [])
+
+
+def validate_encrypt_fields(steps: list[dict[str, Any]]) -> None:
+    """encrypt, when present, is a list of placeholder names on rest_call (with payload_file) or import_file."""
+    errors: list[tuple[int, str]] = []
+    for index, step in enumerate(steps, 1):
+        if "encrypt" not in step or step.get("encrypt") is None:
+            continue
+        value = step.get("encrypt")
+        action = step.get("action", "")
+        if action not in ENCRYPT_ACTIONS:
+            errors.append((index, f"encrypt is only allowed on {' and '.join(ENCRYPT_ACTIONS)}"))
+        elif not isinstance(value, list) or not value or not all(
+            isinstance(n, str) and PLACEHOLDER_NAME_RE.fullmatch(n) for n in value
+        ):
+            errors.append((index, "encrypt must be a non-empty list of placeholder names such as DB_PASSWORD"))
+        elif len(set(value)) != len(value):
+            errors.append((index, "encrypt lists a name twice"))
+        elif action == "rest_call" and not step.get("payload_file"):
+            errors.append((index, "encrypt on rest_call needs payload_file (an inline payload is not substituted)"))
+    if not errors:
+        return
+    print("\nencrypt check failed:", file=sys.stderr)
+    for index, message in errors:
+        print(f"  [{index}] {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def encrypt_value(base_url: str, app_key: str, name: str, value: str) -> str:
+    """Encrypt one value with the target server's key (EncryptPropertyValue). Neither value is printed."""
+    req = urllib.request.Request(
+        server_root(base_url) + "/Thingworx" + ENCRYPT_SERVICE,
+        data=json.dumps({"data": value}).encode("utf-8"),
+        method="POST",
+    )
+    for k, v in {"Content-Type": "application/json", "Accept": "application/json", "appKey": app_key}.items():
+        req.add_header(k, v)
+    try:
+        with twx_urlopen(req, HTTP_TIMEOUT_S) as resp:
+            body = json.loads(resp.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as e:
+        print(f"Encrypting {placeholder_token(name)} failed: HTTP {e.code} from EncryptPropertyValue", file=sys.stderr)
+        sys.exit(1)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        print(f"Encrypting {placeholder_token(name)} failed: {e}", file=sys.stderr)
+        sys.exit(1)
+    rows = body.get("rows") if isinstance(body, dict) else None
+    result = rows[0].get("result") if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
+    if not isinstance(result, str) or not result:
+        print(f"Encrypting {placeholder_token(name)} failed: EncryptPropertyValue returned no value", file=sys.stderr)
+        sys.exit(1)
+    return result
+
+
+def encrypted_placeholders(
+    step: dict[str, Any], base_url: str, app_key: str, placeholders: dict[str, str]
+) -> dict[str, str]:
+    """A copy of the placeholder table in which the step's encrypt names hold the server-encrypted values."""
+    names = encrypt_names(step)
+    if not names:
+        return placeholders
+    table = dict(placeholders)
+    for name in names:
+        if name not in table:
+            print(f"Missing placeholder value: {placeholder_token(name)}", file=sys.stderr)
+            sys.exit(1)
+        value = table[name]
+        if "\n" in value or "\r" in value:
+            print(f"Placeholder {placeholder_token(name)} value must be a single line", file=sys.stderr)
+            sys.exit(1)
+        table[name] = encrypt_value(base_url, app_key, name, value)
+        print(f"  encrypted {placeholder_token(name)} with the server's key")
+    return table
+
+
+ENTITIES_ROOT_RE = re.compile(r"<Entities\b([^>]*)>")
+UNIVERSAL_PLAINTEXT = {"password", "sourceControl", "multiPartSourceControl"}
+
+
+def check_encrypt_document(file_name: str, raw: str, names: list[str]) -> None:
+    """An .xml whose PASSWORD values are encrypted must be one the Importer keeps them from.
+
+    Without schemaVersion on <Entities> the Importer treats the file as an old export and drops current
+    password values; with universal="password" (or a source-control flag) it expects plain text and would
+    encrypt the encrypted value again.
+    """
+    if not any(placeholder_token(n) in raw for n in names):
+        return
+    m = ENTITIES_ROOT_RE.search(raw)
+    attrs = dict(re.findall(r'(\w+)="([^"]*)"', m.group(1))) if m else {}
+    if "schemaVersion" not in attrs:
+        print(f"{file_name}: encrypt needs schemaVersion on the <Entities> root (as an export writes it); "
+              "without it ThingWorx drops password values", file=sys.stderr)
+        sys.exit(1)
+    flags = set(filter(None, re.split(r"[,;\s]+", attrs.get("universal", ""))))
+    if flags & UNIVERSAL_PLAINTEXT:
+        print(f"{file_name}: <Entities universal=\"{attrs['universal']}\"> already takes plain-text passwords; "
+              "remove encrypt for this file", file=sys.stderr)
+        sys.exit(1)
+
+
+def unused_encrypt_names(names: list[str], texts: list[str]) -> list[str]:
+    """encrypt names that no placeholder in texts uses."""
+    used = {m.group(1) for text in texts for m in PLACEHOLDER_RE.finditer(text)}
+    return [n for n in names if n not in used]
 
 
 def read_utf8_text(path: Path) -> str:
@@ -1624,15 +1743,21 @@ def summarize_entities(xml_text: str) -> str | None:
 
 
 def import_one_file(
-    file_path: Path, url: str, app_key: str, placeholders: dict[str, str]
+    file_path: Path, url: str, app_key: str, placeholders: dict[str, str],
+    seen_texts: list[str] | None = None, encrypted: list[str] | None = None,
 ) -> None:
-    """POST a single entity file to the Importer endpoint."""
+    """POST a single entity file to the Importer endpoint. The .xml text before substitution goes to seen_texts."""
     boundary = f"----pyloader_{secrets.token_hex(12)}"
     file_bytes: bytes | None = None
     summary: str | None = None
     if file_path.suffix.lower() == ".xml":
         content_type = "text/xml"
-        text = substitute_placeholders(read_utf8_text(file_path), placeholders)
+        raw = read_utf8_text(file_path)
+        if seen_texts is not None:
+            seen_texts.append(raw)
+        if encrypted:
+            check_encrypt_document(file_path.name, raw, encrypted)
+        text = substitute_placeholders(raw, placeholders)
         summary = summarize_entities(text)
         file_bytes = text.encode("utf-8")
     else:
@@ -1721,13 +1846,16 @@ def action_import_file(
     pause_label = format_pause_seconds(pause_s)
     url = f"{base_url}/Importer?{IMPORTER_QUERY}"
     imported = False
+    # encrypt: the values are encrypted once for the step; a name no imported .xml uses fails the step at its end.
+    table = encrypted_placeholders(step, base_url, app_key, placeholders)
+    seen_texts: list[str] = []
 
     def import_next(file_path: Path) -> None:
         nonlocal imported
         if imported and pause_s > 0:
             print(f"  Pausing {pause_label}s")
             time.sleep(pause_s)
-        import_one_file(file_path, url, app_key, placeholders)
+        import_one_file(file_path, url, app_key, table, seen_texts, encrypt_names(step))
         imported = True
 
     for file_str in files:
@@ -1751,6 +1879,11 @@ def action_import_file(
         print(f"  Folder {name} ({mode}): {len(xml_files)} xml file(s)")
         for file_path in xml_files:
             import_next(file_path)
+
+    unused = unused_encrypt_names(encrypt_names(step), seen_texts)
+    if unused:
+        print(f"encrypt names no placeholder in the imported .xml files: {', '.join(unused)}", file=sys.stderr)
+        sys.exit(1)
 
 
 def archive_members(
@@ -1894,7 +2027,13 @@ def action_rest_call(
     payload_file = step.get("payload_file")
     if payload_file:
         with open_local_input(work_dir, payload_file) as payload_path:
-            payload = substitute_placeholders(read_utf8_text(payload_path), placeholders)
+            raw = read_utf8_text(payload_path)
+        unused = unused_encrypt_names(encrypt_names(step), [raw])
+        if unused:
+            print(f"encrypt names no placeholder in {payload_file}: {', '.join(unused)}", file=sys.stderr)
+            sys.exit(1)
+        table = encrypted_placeholders(step, base_url, app_key, placeholders)
+        payload = substitute_placeholders(raw, table)
     elif "payload" in step:
         payload = step["payload"]
         if isinstance(payload, dict):
@@ -2689,6 +2828,9 @@ def print_plan(steps: list[dict[str, Any]]) -> None:
         use_key = step.get("USE_KEY")
         if isinstance(use_key, str) and use_key.strip():
             print(f"   USE_KEY: {use_key.strip()}")
+        names = step.get("encrypt")
+        if isinstance(names, list) and names:
+            print(f"   encrypt (with the server's key at apply time): {', '.join(map(str, names))}")
 
         if action in ("import_extension", "import_file", "import_data"):
             if action == "import_data":
@@ -2915,6 +3057,7 @@ def main() -> None:
     start = resolve_resume_index(args.resume, len(steps))
     validate_files_zipped_fields(steps)
     validate_use_key_fields(steps)
+    validate_encrypt_fields(steps)
     check_github_release_refs(steps)
 
     if not args.apply:

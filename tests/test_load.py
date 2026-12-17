@@ -194,8 +194,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
-        self.server.posted.append((self.path, self.headers.get("appKey"), self.rfile.read(length).decode()))
+        text = self.rfile.read(length).decode()
+        self.server.posted.append((self.path, self.headers.get("appKey"), text))
         body = b"{}"
+        if self.path.endswith("/EncryptPropertyValue"):
+            # A recognizable stand-in for the server's encryption; `encrypt_result` overrides it.
+            result = self.server.encrypt_result
+            if result is None:
+                result = "ENC-" + json.loads(text)["data"].encode().hex()  # plain characters, like the real result
+            body = json.dumps({"rows": [{"result": result}]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -211,6 +218,7 @@ def _start_server():
     server.seen = []
     server.posted = []
     server.target = ""
+    server.encrypt_result = None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -295,6 +303,117 @@ class EnvFileTest(unittest.TestCase):
         self.assertEqual("/Thingworx/Things/T/Services/S", path)
         self.assertEqual("right", key)
         self.assertEqual({"model": "m1"}, json.loads(body))
+
+
+class EncryptTest(unittest.TestCase):
+    """encrypt: values are encrypted by the server and replace the placeholders of that step only."""
+
+    ENV = "TWX_APPKEY=k1\nDB_PASSWORD=s3cret\"<&\nLLM_MODEL=m1\n"
+    ENCRYPT_PATH = "/Thingworx/Resources/EncryptionServices/Services/EncryptPropertyValue"
+
+    def setUp(self):
+        self.server = _start_server()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def run_plan(self, plan: str, files: dict[str, str], *extra: str) -> tuple[int, str, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "plan.yaml").write_text("import_order:\n" + plan, encoding="utf-8")
+            for name, text in files.items():
+                (root / name).write_text(text, encoding="utf-8")
+            (root / "check.env").write_text(
+                f"TWX_URL=http://127.0.0.1:{self.server.server_port}/Thingworx\n" + self.ENV, encoding="utf-8")
+            argv = ["load.py", "-c", "plan.yaml", "--env-file", "check.env", *extra]
+            out, err, code = io.StringIO(), io.StringIO(), 0
+            with chdir(root), mock.patch.dict(load.os.environ, {}, clear=True), \
+                    mock.patch.object(load.sys, "argv", argv), redirect_stdout(out), redirect_stderr(err):
+                try:
+                    load.main()
+                except SystemExit as stop:
+                    code = stop.code or 0
+        return code, out.getvalue(), err.getvalue()
+
+    REST = ("- action: rest_call\n  service: /Thingworx/PersistenceProviders/P/Services/SetConfigurationTable\n"
+            "  payload_file: body.json\n  encrypt: [DB_PASSWORD]\n")
+    BODY = '{"password": "{{{env:DB_PASSWORD}}}", "model": "{{{env:LLM_MODEL}}}"}'
+
+    def test_rest_call_sends_the_encrypted_value_and_prints_neither(self):
+        code, out, err = self.run_plan(self.REST, {"body.json": self.BODY}, "--apply")
+        self.assertEqual(0, code, err)
+        (enc_path, enc_key, enc_body), (path, key, body) = self.server.posted
+        self.assertEqual((self.ENCRYPT_PATH, "k1"), (enc_path, enc_key))
+        self.assertEqual({"data": 's3cret"<&'}, json.loads(enc_body))
+        self.assertEqual("/Thingworx/PersistenceProviders/P/Services/SetConfigurationTable", path)
+        self.assertEqual({"password": "ENC-733363726574223c26", "model": "m1"}, json.loads(body))
+        for secret in ("s3cret", "733363726574223c26"):
+            self.assertNotIn(secret, out + err)
+
+    def test_import_file_puts_the_encrypted_value_into_the_xml(self):
+        plan = "- action: import_file\n  files: [p.xml]\n  encrypt: [DB_PASSWORD]\n"
+        xml = '<Entities schemaVersion="1220" universal=""><Things><Thing name="T" password="{{{env:DB_PASSWORD}}}"/></Things></Entities>'
+        code, out, err = self.run_plan(plan, {"p.xml": xml}, "--apply")
+        self.assertEqual(0, code, err)
+        self.assertEqual(self.ENCRYPT_PATH, self.server.posted[0][0])
+        importer = self.server.posted[1]
+        self.assertTrue(importer[0].startswith("/Thingworx/Importer"))
+        self.assertIn('password="ENC-733363726574223c26"', importer[2])
+        self.assertNotIn("s3cret", importer[2])
+
+    def test_a_name_the_payload_does_not_use_stops_before_any_call(self):
+        code, _, err = self.run_plan(self.REST, {"body.json": '{"model": "{{{env:LLM_MODEL}}}"}'}, "--apply")
+        self.assertNotEqual(0, code)
+        self.assertIn("DB_PASSWORD", err)
+        self.assertEqual([], self.server.posted)
+
+    def test_import_file_refuses_a_document_the_importer_would_drop_or_double_encrypt(self):
+        plan = "- action: import_file\n  files: [p.xml]\n  encrypt: [DB_PASSWORD]\n"
+        body = '<Things><Thing name="T" password="{{{env:DB_PASSWORD}}}"/></Things></Entities>'
+        cases = {"<Entities>": "needs schemaVersion",
+                 '<Entities schemaVersion="1220" universal="password">': "already takes plain-text passwords",
+                 '<Entities schemaVersion="1220" universal="sourceControl;password">': "already takes plain-text passwords"}
+        for root, message in cases.items():
+            with self.subTest(root=root):
+                self.server.posted.clear()
+                code, _, err = self.run_plan(plan, {"p.xml": root + body}, "--apply")
+                self.assertNotEqual(0, code)
+                self.assertIn(message, err)
+                self.assertFalse(any(p.startswith("/Thingworx/Importer") for p, _, _ in self.server.posted))
+
+    def test_a_name_no_imported_xml_uses_stops_the_step(self):
+        plan = "- action: import_file\n  files: [p.xml]\n  encrypt: [DB_PASSWORD]\n"
+        code, _, err = self.run_plan(plan, {"p.xml": "<Entities/>"}, "--apply")
+        self.assertNotEqual(0, code)
+        self.assertIn("encrypt names no placeholder", err)
+
+    def test_an_empty_encryption_result_stops_the_plan(self):
+        self.server.encrypt_result = ""
+        code, _, err = self.run_plan(self.REST, {"body.json": self.BODY}, "--apply")
+        self.assertNotEqual(0, code)
+        self.assertIn("returned no value", err)
+        self.assertEqual([self.ENCRYPT_PATH], [p for p, _, _ in self.server.posted])
+
+    def test_dry_run_lists_the_names_and_calls_nothing(self):
+        code, out, err = self.run_plan(self.REST, {"body.json": self.BODY})
+        self.assertEqual(0, code, err)
+        self.assertIn("encrypt (with the server's key at apply time): DB_PASSWORD", out)
+        self.assertEqual([], self.server.posted)
+
+    def test_invalid_encrypt_fields_are_refused_in_the_dry_run(self):
+        cases = {
+            "- action: import_extension\n  files: [x.zip]\n  encrypt: [DB_PASSWORD]\n": "only allowed on",
+            "- action: rest_call\n  service: /Thingworx/X\n  payload: {a: b}\n  encrypt: [DB_PASSWORD]\n":
+                "needs payload_file",
+            "- action: import_file\n  files: [p.xml]\n  encrypt: [db_password]\n": "list of placeholder names",
+            "- action: import_file\n  files: [p.xml]\n  encrypt: DB_PASSWORD\n": "list of placeholder names",
+            "- action: import_file\n  files: [p.xml]\n  encrypt: [A, A]\n": "twice",
+        }
+        for plan, message in cases.items():
+            with self.subTest(plan=plan):
+                code, _, err = self.run_plan(plan, {"p.xml": "<Entities/>"})
+                self.assertNotEqual(0, code)
+                self.assertIn(message, err)
+        self.assertEqual([], self.server.posted)
 
 
 class TlsVerificationTest(unittest.TestCase):

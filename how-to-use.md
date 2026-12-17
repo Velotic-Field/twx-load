@@ -179,8 +179,8 @@ Every step may also set `USE_KEY` (section 7).
 ```
 
 `files` and `folders` may be used alone or together. A `.zip` in `files` is posted as one file. `{{{env:NAME}}}`
-placeholders in the XML are filled at import time (section 7). For each XML file whose root is `Entities`, the
-number of entities per collection is printed.
+placeholders in the XML are filled at import time (section 7); `encrypt` (section 7) puts server-encrypted values
+into PASSWORD fields. For each XML file whose root is `Entities`, the number of entities per collection is printed.
 
 ### import_data: import data (.twx)
 
@@ -261,7 +261,8 @@ Fields that change on every read (`lastModifiedDate`, `owner`, the `effective…
 ```
 
 `service` is a path from the server root, including `/Thingworx`. `{{{env:NAME}}}` placeholders in `payload_file`
-are filled (section 7). A failing call stops the plan.
+are filled (section 7); `encrypt` (section 7) needs `payload_file`, because an inline `payload` is not filled. A
+failing call stops the plan.
 
 ### shell: run a local command
 
@@ -292,6 +293,32 @@ The request carries no app key. Connection failures are retried until the timeou
 `import_file` XML is replaced at `--apply` time. Values come from the `--from-env` files (later files win), then
 `.env` (or the `--env-file` file), then the process environment. Other `{{...}}` text is left as it is. `TWX_URL` and `TWX_APPKEY` are not
 changed by `--from-env`.
+
+**Encrypted values.** ThingWorx stores a PASSWORD field (for example a Persistence Provider's database password) only
+as text encrypted with the server's own key; plain text sent through REST or an entity XML is not stored. List such
+placeholders under `encrypt` on a `rest_call` or an `import_file` step:
+
+```yaml
+- action: rest_call
+  service: /Thingworx/PersistenceProviders/MyProvider/Services/SetConfigurationTable
+  payload_file: provider-connection.json  # "password": "{{{env:DB_PASSWORD}}}"
+  encrypt: [DB_PASSWORD]
+- action: rest_call                       # enables the provider if it can connect
+  service: /Thingworx/PersistenceProviders/MyProvider/Services/ActivatePersistenceProvider
+```
+
+At `--apply` time each listed value is read as usual, sent to the server's
+`Resources/EncryptionServices/Services/EncryptPropertyValue` with the step's app key, and the returned text
+replaces the placeholder in that step only; other placeholders are filled as usual. Each step encrypts again,
+because the key belongs to the server. Neither the value nor the encrypted text is printed; dry-run only lists the
+names. A listed name that no placeholder of the step uses stops the plan (for `rest_call` before the call, for
+`import_file` after its imports). The encrypted text is plain characters, so a value with `"`, `\` or `<` cannot
+break the JSON or XML around it.
+
+For `import_file`, the ThingWorx Importer keeps a PASSWORD value only from a document whose `<Entities>` root carries
+`schemaVersion` (an export writes it); without it the value is dropped. A root with `universal="password"` (or a
+source-control flag) takes plain text instead, and the platform encrypts it on import: use a plain placeholder
+there, not `encrypt`. load.py stops before posting a file that uses an `encrypt` name and has either root.
 
 **Remote files.** `files`, `payload_file`, `files_zipped` and the `upload_file_tree` `source` accept an
 `http(s)` URL; the file is downloaded first. A GitHub release URL may use `*` in the file name only, for example
